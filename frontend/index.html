@@ -185,6 +185,25 @@
     padding: 6px 0 8px 0;
     border-bottom: 1px solid #f3f4f6;
   }
+  /* План маршрутов */
+  .route-summary { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+                   font-size: 13px; color: #374151; margin-bottom: 12px; }
+  .route-summary b { color: #111827; }
+  .route-depot { font-size: 12px; color: #6b7280; margin-bottom: 8px; }
+  table.routes { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.routes th, table.routes td {
+    border: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; vertical-align: top;
+  }
+  table.routes th { background: #f9fafb; color: #374151; font-weight: 600; }
+  table.routes td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.routes td.vehicle { font-weight: 600; color: #1e3a8a; }
+  table.routes .sub { display: block; font-weight: 400; color: #6b7280; font-size: 11.5px; }
+  .route-unassigned { margin-top: 14px; }
+  .route-unassigned h4 { margin: 0 0 6px; font-size: 13px; color: #991b1b; }
+  .route-unassigned ul { margin: 0; padding-left: 18px; font-size: 12.5px; color: #374151; }
+  .route-unassigned li { margin-bottom: 4px; }
+  .route-error { color: #991b1b; font-size: 13px; }
+
   #history > .curl-details pre {
     background: #f9fafb; border: 1px solid #e5e7eb;
     padding: 10px 12px; margin: 0; border-radius: 6px;
@@ -227,11 +246,11 @@
 
   <div class="section open">
     <header onclick="toggleSection(this)">
-      <span>Индивидуальное задание</span><span class="arrow">▶</span>
+      <span>Индивидуальное задание: маршруты</span><span class="arrow">▶</span>
     </header>
     <div class="items">
-      <button onclick="loadPreset('calc-ind')"><span class="method-tag post">POST</span>Расчёт по своему варианту</button>
-      <button onclick="loadPreset('works-hist-ind')"><span class="method-tag get">GET</span>История по своему варианту</button>
+      <button onclick="loadPreset('calc-ind')"><span class="method-tag post">POST</span>Рассчитать маршруты</button>
+      <button onclick="loadPreset('works-hist-ind')"><span class="method-tag get">GET</span>История расчётов маршрутов</button>
     </div>
   </div>
 
@@ -301,6 +320,11 @@ Content-Type: application/json</textarea>
     </div>
   </div>
 
+  <div class="card" id="route-card" hidden>
+    <h3>План маршрутов</h3>
+    <div id="route-result"></div>
+  </div>
+
   <div class="card">
     <h3>История запросов</h3>
     <div class="toolbar">
@@ -349,14 +373,30 @@ const PRESETS = {
     body: JSON.stringify({data: [1, 2, 3, 4, 5]}, null, 2)
   },
   "works-hist": { method: "GET", url: API + "/works/history?limit=10", body: "" },
+  // Контрольный пример: вымышленные адреса и заданная матрица времени проезда.
   "calc-ind": {
     method: "POST", url: API + "/works/calc-individual",
     body: JSON.stringify({
-      marketing_spend: 10000.0,
-      attributed_revenue: 25000.0,
-      agency_fee: 1500.0,
-      production_cost: 500.0,
-      period_days: 30
+      depot: { location_id: "DEPOT", address: "Склад, Логистическая улица, 1" },
+      vehicles: [
+        { id: "V1", capacity_kg: 10, shift_start: "09:00", shift_end: "10:00" },
+        { id: "V2", capacity_kg: 5,  shift_start: "09:00", shift_end: "10:00" }
+      ],
+      orders: [
+        { id: "A", location_id: "LOC_A", address: "Учебная улица, 10", weight_kg: 6,
+          window_from: "09:00", window_to: "09:18", service_minutes: 5 },
+        { id: "B", location_id: "LOC_B", address: "Учебная улица, 20", weight_kg: 5,
+          window_from: "09:00", window_to: "09:20", service_minutes: 5 },
+        { id: "C", location_id: "LOC_C", address: "Учебная улица, 30", weight_kg: 4,
+          window_from: "09:30", window_to: "10:00", service_minutes: 5 }
+      ],
+      location_ids: ["DEPOT", "LOC_A", "LOC_B", "LOC_C"],
+      travel_minutes: [
+        [0, 10, 6, 8],
+        [10, 0, 8, 5],
+        [6, 8, 0, 4],
+        [8, 5, 4, 0]
+      ]
     }, null, 2)
   },
   "works-hist-ind": {
@@ -386,6 +426,7 @@ function loadPreset(name) {
   document.getElementById("body").value   = p.body;
   document.getElementById("response").textContent = "—";
   document.getElementById("status-box").innerHTML = "";
+  clearRoutePlan();
 
   document.querySelectorAll("aside button").forEach(b => b.classList.remove("active"));
   const btn = [...document.querySelectorAll("aside button")]
@@ -460,6 +501,7 @@ async function send() {
   const respBox   = document.getElementById("response");
   statusBox.innerHTML = '<span class="status warn">…</span>';
   respBox.textContent = "Ожидание…";
+  clearRoutePlan();   // табличный результат прошлого запроса больше не актуален
 
   const t0 = performance.now();
   try {
@@ -476,6 +518,13 @@ async function send() {
 
     try { respBox.textContent = JSON.stringify(JSON.parse(text), null, 2); }
     catch { respBox.textContent = text; }
+
+    if (isRouteCalc(url)) {
+      let data = null;
+      try { data = JSON.parse(text); } catch {}
+      if (res.ok && data && Array.isArray(data.routes)) renderRoutePlan(data, body);
+      else if (data && typeof data.error === "string") renderRouteError(res.status, data.error);
+    }
 
     if (url.endsWith("/auth/login") && res.ok) {
       try {
@@ -552,6 +601,136 @@ function addHistory(method, url, status, curlCmd) {
 }
 
 function clearHistory() { document.getElementById("history").innerHTML = ""; }
+
+// ─── План маршрутов ──────────────────────────────────────────────────────
+// Весь текст из ответа выводится через textContent (без innerHTML).
+
+const ROUTE_STATUS = {
+  complete:   ["ok",   "Все заказы назначены"],
+  partial:    ["warn", "Назначена часть заказов"],
+  unassigned: ["err",  "Ни один заказ не назначен"]
+};
+
+const UNASSIGNED_REASON = {
+  order_exceeds_all_vehicle_capacities:
+    "вес заказа больше грузоподъёмности каждой машины",
+  no_feasible_insertion:
+    "не нашлось допустимого места ни в одном рейсе: не выполняется окно доставки, " +
+    "вместимость машины или возврат на склад до конца смены (результат эвристики)"
+};
+
+function isRouteCalc(url) {
+  return String(url).split("?")[0].endsWith("/works/calc-individual");
+}
+
+function el(tag, text, className) {
+  const e = document.createElement(tag);
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  if (className) e.className = className;
+  return e;
+}
+
+function clearRoutePlan() {
+  document.getElementById("route-result").replaceChildren();
+  document.getElementById("route-card").hidden = true;
+}
+
+function renderRouteError(status, message) {
+  const box = document.getElementById("route-result");
+  const title = status === 400 ? "Ошибка во входных данных: " : "Ошибка расчёта: ";
+  box.replaceChildren(el("div", title + message, "route-error"));
+  document.getElementById("route-card").hidden = false;
+}
+
+function renderRoutePlan(data, requestBody) {
+  const box = document.getElementById("route-result");
+  box.replaceChildren();
+
+  // Сводка
+  const s = data.summary || {};
+  const [cls, label] = ROUTE_STATUS[data.status] || ["warn", String(data.status)];
+  const summary = el("div", null, "route-summary");
+  summary.appendChild(el("span", label, "status " + cls));
+  const facts = [
+    ["Заказов: ", s.total_orders],
+    ["назначено: ", s.assigned_orders],
+    ["не назначено: ", s.unassigned_orders],
+    ["машин в работе: ", s.used_vehicles],
+    ["всего в пути: ", s.total_travel_minutes + " мин"]
+  ];
+  for (const [name, value] of facts) {
+    const span = el("span", name);
+    span.appendChild(el("b", value));
+    summary.appendChild(span);
+  }
+  box.appendChild(summary);
+
+  // Адрес склада берём из отправленного запроса (если он разбирается).
+  try {
+    const depot = JSON.parse(requestBody).depot;
+    if (depot && depot.address) box.appendChild(el("div", "Склад: " + depot.address, "route-depot"));
+  } catch {}
+
+  // Таблица остановок по машинам
+  if (data.routes.length) {
+    const table = el("table", null, "routes");
+    const head = table.createTHead().insertRow();
+    for (const h of ["Машина", "Загрузка", "№", "Заказ", "Адрес", "Прибытие",
+                     "Ожидание, мин", "Завершение доставки", "Возврат на склад"])
+      head.appendChild(el("th", h));
+    const tbody = table.createTBody();
+
+    for (const r of data.routes) {
+      const stops = Array.isArray(r.stops) ? r.stops : [];
+      stops.forEach((st, i) => {
+        const row = tbody.insertRow();
+        if (i === 0) {
+          const v = el("td", r.vehicle_id, "vehicle");
+          v.appendChild(el("span", "выезд " + r.departure_time, "sub"));
+          v.rowSpan = stops.length;
+          row.appendChild(v);
+          const load = el("td", r.load_kg + " из " + r.capacity_kg + " кг", "num");
+          load.rowSpan = stops.length;
+          row.appendChild(load);
+        }
+        row.appendChild(el("td", i + 1, "num"));
+        row.appendChild(el("td", st.order_id));
+        row.appendChild(el("td", st.address));
+        row.appendChild(el("td", st.arrival_time));
+        row.appendChild(el("td", st.wait_minutes, "num"));
+        const done = el("td", st.service_end);
+        if (st.service_start !== st.arrival_time)
+          done.appendChild(el("span", "начало " + st.service_start, "sub"));
+        row.appendChild(done);
+        if (i === 0) {
+          const back = el("td", r.return_time);
+          back.appendChild(el("span", "в пути " + r.travel_minutes + " мин", "sub"));
+          back.rowSpan = stops.length;
+          row.appendChild(back);
+        }
+      });
+    }
+    box.appendChild(table);
+  } else {
+    box.appendChild(el("div", "Ни одна машина не задействована.", "route-depot"));
+  }
+
+  // Неназначенные заказы
+  const un = Array.isArray(data.unassigned_orders) ? data.unassigned_orders : [];
+  if (un.length) {
+    const wrap = el("div", null, "route-unassigned");
+    wrap.appendChild(el("h4", "Не назначены (" + un.length + ")"));
+    const list = el("ul");
+    for (const u of un) {
+      const why = UNASSIGNED_REASON[u.reason] || ("причина: " + u.reason);
+      list.appendChild(el("li", "Заказ " + u.order_id + " — " + u.address + ": " + why));
+    }
+    wrap.appendChild(list);
+    box.appendChild(wrap);
+  }
+
+  document.getElementById("route-card").hidden = false;
+}
 
 updateTokenUI();
 loadPreset("health");

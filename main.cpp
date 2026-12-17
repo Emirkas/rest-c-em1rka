@@ -14,6 +14,8 @@
 
 #include <iostream>
 #include <exception>
+#include <cstdlib>
+#include <string>
 
 int main() {
     // ---- 1. Инициализация ----
@@ -36,6 +38,10 @@ int main() {
 
     // ---- 5. Единый формат ошибок ----
     svr.set_error_handler([](const httplib::Request& req, httplib::Response& res) {
+        // Расчёт маршрутов сам формирует JSON с путём к полю и причиной —
+        // сохраняем уже сформированный ответ этого маршрута.
+        if (req.path == "/api/v1.1/works/calc-individual" && !res.body.empty()) return;
+
         JObj o;
         o.int_("status", res.status);
         o.str("error", "Request failed");
@@ -83,12 +89,26 @@ int main() {
     Individual::init_routes(svr);    
 
     // ---- 10. Старт ----
+    // По умолчанию 0.0.0.0:8080. REST_HOST / REST_PORT позволяют тестам
+    // поднять отдельный экземпляр, не мешая рабочему серверу.
+    std::string host = "0.0.0.0";
+    int port = 8080;
+    if (const char* h = std::getenv("REST_HOST")) if (*h) host = h;
+    if (const char* p = std::getenv("REST_PORT")) {
+        int v = std::atoi(p);
+        if (v > 0 && v < 65536) port = v;
+    }
+
     std::cout << "=============================================" << std::endl;
-    std::cout << "  Server running on http://localhost:8080"    << std::endl;
-    std::cout << "  Healthcheck: http://localhost:8080/health"  << std::endl;
+    std::cout << "  Server running on http://localhost:" << port << std::endl;
+    std::cout << "  Healthcheck: http://localhost:" << port << "/health" << std::endl;
     std::cout << "=============================================" << std::endl;
 
-    svr.listen("0.0.0.0", 8080);
+    if (!svr.listen(host, port)) {
+        std::cerr << "[FATAL] cannot listen on " << host << ":" << port << std::endl;
+        sqlite3_close(db);
+        return 1;
+    }
 
     sqlite3_close(db);
     return 0;

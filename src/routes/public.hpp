@@ -42,18 +42,17 @@ namespace Public {
         });
 
         // ─── 2. Публичная история ───────────────────────────────────────────
+        // Курьерские расчёты сюда не попадают: они видны только автору.
         svr.Get("/api/v1.1/history", [](const Request& req, Response& res) {
-            int limit = MAX_HISTORY_LIMIT;
-            if (req.has_param("limit")) {
-                try { limit = min(stoi(req.get_param_value("limit")), limit); }
-                catch (...) {}
-            }
+            int limit = history_limit(req.has_param("limit"), req.get_param_value("limit"));
 
             JArr arr;
             for (auto& r : db_all(
                 "SELECT w.id,u.username,w.datetime,w.input_json,w.result_json "
                 "FROM works w JOIN users u ON w.user_id=u.id "
-                "ORDER BY w.id DESC LIMIT " + to_string(limit) + ";")) {
+                "WHERE COALESCE(w.work_type,'legacy')<>? "
+                "ORDER BY w.id DESC LIMIT ?;",
+                {WORK_TYPE_COURIER, to_string(limit)})) {
                 JObj o;
                 o.int_("id", stoll(r[0]));
                 o.str("username", r[1]);

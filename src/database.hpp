@@ -159,13 +159,26 @@ inline bool init_database() {
         "  user_id INTEGER,"
         "  datetime TEXT,"
         "  input_json TEXT,"
-        "  result_json TEXT);"
+        "  result_json TEXT,"
+        "  work_type TEXT NOT NULL DEFAULT 'legacy');"
         "CREATE TABLE IF NOT EXISTS logs ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
         "  datetime TEXT,"
         "  status TEXT,"
         "  message TEXT);",
         nullptr, nullptr, nullptr);
+
+    // Миграция существующей базы: признак типа расчёта в works.
+    // Идемпотентна: столбец добавляется, только если его ещё нет. Старые
+    // записи получают 'legacy' — их тип достоверно неизвестен.
+    bool has_work_type = false;
+    for (auto& col : db_all("PRAGMA table_info(works);"))
+        if (col.size() > 1 && col[1] == "work_type") has_work_type = true;
+    if (!has_work_type &&
+        !db_run("ALTER TABLE works ADD COLUMN work_type TEXT NOT NULL DEFAULT 'legacy';")) {
+        std::cerr << "[DB] migration failed: works.work_type" << std::endl;
+        return false;
+    }
 
     const char* seeds[][3] = {
         {"owner1", "owner1", "owner"},
@@ -184,3 +197,29 @@ inline bool init_database() {
 // ---------------------------------------------------------------------------
 inline constexpr int TOKEN_TTL_SECONDS = 300;
 inline constexpr int MAX_HISTORY_LIMIT = 20;
+
+// Типы расчётов в works.work_type.
+inline constexpr const char* WORK_TYPE_LEGACY  = "legacy";           // записи до миграции
+inline constexpr const char* WORK_TYPE_STATS   = "stats";            // /works/calc
+inline constexpr const char* WORK_TYPE_COURIER = "courier_routing";  // /works/calc-individual
+
+// ---------------------------------------------------------------------------
+// Параметр limit для историй: нет параметра или не целое число →
+// MAX_HISTORY_LIMIT; целое число ограничивается диапазоном [1, MAX_HISTORY_LIMIT].
+// ---------------------------------------------------------------------------
+inline int history_limit(bool present, const std::string& raw) {
+    if (!present) return MAX_HISTORY_LIMIT;
+    size_t i = 0;
+    bool neg = false;
+    if (i < raw.size() && (raw[i] == '-' || raw[i] == '+')) { neg = raw[i] == '-'; ++i; }
+    if (i == raw.size()) return MAX_HISTORY_LIMIT;
+    long long v = 0;
+    for (; i < raw.size(); ++i) {
+        if (raw[i] < '0' || raw[i] > '9') return MAX_HISTORY_LIMIT;
+        if (v <= MAX_HISTORY_LIMIT) v = v * 10 + (raw[i] - '0');
+    }
+    if (neg) v = -v;
+    if (v < 1) return 1;
+    if (v > MAX_HISTORY_LIMIT) return MAX_HISTORY_LIMIT;
+    return (int)v;
+}
